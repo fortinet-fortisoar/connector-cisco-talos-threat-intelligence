@@ -1,15 +1,15 @@
 {
   "name": "cisco-talos-threat-intelligence",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "label": "Cisco Talos Threat Intelligence",
   "description": "Talos Threat Intelligence connector enables seamless integration with Cisco Talos Threat Intelligence using CIsco SecureX APIs to retrieve reputation data for IPs, domains, URLs, and file hashes. This helps security teams automate threat intelligence gathering and enhance incident response workflows.",
-  "publisher": "SpryIQ.co",
+  "publisher": "Fortinet",
   "cs_compatible": true,
   "cs_approved": false,
-  "contributor": "Roshan Bangera",
+  "contributor": "Roshan Bangera (SpryIQ.co)",
   "icon_small_name": "small.png",
   "icon_large_name": "large.png",
-  "help_online": "https://github.com/fortinet-fortisoar/connector-talos-threat-intelligence/blob/release/1.0.0/docs/README.md",
+  "help_online": "https://github.com/fortinet-fortisoar/connector-talos-threat-intelligence/blob/release/1.0.1/docs/README.md",
   "category": "Threat Intelligence",
   "configuration": {
     "fields": [

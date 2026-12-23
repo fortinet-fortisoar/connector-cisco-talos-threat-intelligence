@@ -1,128 +1,122 @@
 """
 Copyright start
 MIT License
-Copyright (c) 2025 Fortinet Inc
+Copyright (c) 2026 Fortinet Inc
 Copyright end
 """
 
 import requests
 from connectors.core.connector import ConnectorError, get_logger
+from .cisco_api_auth import CiscoAuth, normalize_server_url
 
 logger = get_logger('cisco-talos-threat-intelligence')
 
 
 class CiscoTalosThreatIntelligence:
-    def __init__(self, config):
+    def __init__(self, config, connector_info):
         self.config = config
+        self.connector_info = connector_info
+        self.server_url = normalize_server_url(config.get('server_url'))
+        self.verify_ssl = config.get('verify_ssl', True)
         logger.info("Initialized CiscoTalosThreatIntelligence with provided configuration")
 
-    def get_token(self):
-        url = f"{self.config['server_url'].rstrip('/')}/iroh/token"
-        data = {
-            "client_id": self.config.get("client_id"),
-            "client_secret": self.config.get("client_secret")
-        }
+    def api_request(self, method, endpoint, params=None, data=None, retried=False):
+        cisco_auth = CiscoAuth(self.config)
+        token = cisco_auth.validate_token(self.config, self.connector_info)
+        url = '{0}{1}'.format(self.server_url, endpoint)
         headers = {
-            "Content-Type": "application/json"
+            'Authorization': token,
+            'Content-Type': 'application/json',
+            'Accept': 'application/json'
         }
-        logger.info("Requesting access token from Cisco Talos")
-        response = requests.post(url, json=data, headers=headers, verify=self.config.get("verify_ssl", True))
-        if response.status_code == 200:
-            logger.info("Access token received successfully")
-            return response.json().get("access_token")
-        else:
-            logger.error(f"Token request failed: {response.status_code} - {response.text}")
-            raise ConnectorError(f"Token request failed: {response.status_code} - {response.text}")
+        logger.info('Making API call: {0} {1}'.format(method.upper(), endpoint))
+        try:
+            response = requests.request(method, url, json=data, params=params, headers=headers,
+                                        verify=self.verify_ssl)
+        except requests.exceptions.SSLError:
+            raise ConnectorError('SSL certificate validation failed')
+        except requests.exceptions.ConnectTimeout:
+            raise ConnectorError('The request timed out while trying to connect to the server')
+        except requests.exceptions.ReadTimeout:
+            raise ConnectorError('The server did not send any data in the allotted amount of time')
+        except requests.exceptions.ConnectionError:
+            raise ConnectorError('Unable to connect to the server. Please check the URL or your network connection.')
+        except Exception as err:
+            raise ConnectorError('{0}'.format(err))
 
-    def make_api_call(self, observable_type, value):
-        token = self.get_token()
-        url = f"{self.config['server_url'].rstrip('/')}/iroh/iroh-enrich/observe/observables"
-        headers = {
-            "Authorization": f"Bearer {token}",
-            "Content-Type": "application/json",
-            "Accept": "application/json"
-        }
-        payload = [
-            {
-                "type": observable_type,
-                "value": value
-            }
-        ]
-        logger.info(f"Making API call for observable type: {observable_type}, value: {value}")
-        response = requests.post(url, json=payload, headers=headers, verify=self.config.get("verify_ssl", True))
-        if response.status_code == 200:
-            logger.info("API call successful")
-            return response.json()
-        else:
-            logger.error(f"API call failed: {response.status_code} - {response.text}")
-            raise ConnectorError(f"API call failed: {response.status_code} - {response.text}")
+        if response.status_code in [200, 201, 204]:
+            if response.text:
+                return response.json()
+            return {}
+        if response.status_code == 401 and not retried:
+            # The access token was rejected (expired or revoked server side);
+            # force a token refresh/re-issue and retry the call exactly once.
+            logger.warning('Received 401 from the API, refreshing the access token and retrying once')
+            token_resp = cisco_auth.generate_token(refresh_token=self.config.get('refresh_token'))
+            cisco_auth._update_config(token_resp, self.connector_info)
+            return self.api_request(method, endpoint, params=params, data=data, retried=True)
+        logger.error('API call failed: {0} - {1}'.format(response.status_code, response.text))
+        raise ConnectorError('API call failed: {0} - {1}'.format(response.status_code, response.text))
 
     def get_ip_reputation(self, params):
-        logger.info("Getting IP reputation")
-        return self.make_api_call("ip", params.get("ip_address"))
+        logger.info('Getting IP reputation')
+        payload = [{'type': 'ip', 'value': params.get('ip_address')}]
+        return self.api_request('POST', '/iroh/iroh-enrich/observe/observables', data=payload)
 
     def get_domain_reputation(self, params):
-        logger.info("Getting domain reputation")
-        return self.make_api_call("domain", params.get("domain"))
+        logger.info('Getting domain reputation')
+        payload = [{'type': 'domain', 'value': params.get('domain')}]
+        return self.api_request('POST', '/iroh/iroh-enrich/observe/observables', data=payload)
 
     def get_url_reputation(self, params):
-        logger.info("Getting URL reputation")
-        return self.make_api_call("url", params.get("url"))
+        logger.info('Getting URL reputation')
+        payload = [{'type': 'url', 'value': params.get('url')}]
+        return self.api_request('POST', '/iroh/iroh-enrich/observe/observables', data=payload)
 
     def get_file_hash_reputation(self, params):
-        logger.info("Getting file hash reputation")
-        return self.make_api_call("sha256", params.get("file_hash"))
+        logger.info('Getting file hash reputation')
+        payload = [{'type': 'sha256', 'value': params.get('file_hash')}]
+        return self.api_request('POST', '/iroh/iroh-enrich/observe/observables', data=payload)
 
     def check_health(self):
         try:
-            logger.info("Performing health check")
-            token = self.get_token()
-            url = f"{self.config['server_url'].rstrip('/')}/iroh/iroh-enrich/health"
-            headers = {
-                "Authorization": f"Bearer {token}",
-                "Accept": "application/json"
-            }
-            response = requests.get(url, headers=headers, verify=self.config.get("verify_ssl", True))
-            if response.status_code == 200:
-                logger.info("Health endpoint responded successfully")
-                modules = response.json().get("modules", [])
-                for module in modules:
-                    if module.get("module") == "SecureX Global Threat Intelligence" and module.get("status") == "ok":
-                        logger.info("SecureX Global Threat Intelligence module is healthy")
-                        return True
-                logger.error("SecureX Global Threat Intelligence module is not healthy")
-                raise ConnectorError("SecureX Global Threat Intelligence module is not healthy")
-            else:
-                logger.error(f"Health check failed: {response.status_code} - {response.text}")
-                raise ConnectorError(f"Health check failed: {response.status_code} - {response.text}")
+            logger.info('Performing health check')
+            response = self.api_request('GET', '/iroh/iroh-enrich/health')
+            modules = response.get('modules', [])
+            for module in modules:
+                if module.get('module') == 'SecureX Global Threat Intelligence' and module.get('status') == 'ok':
+                    logger.info('SecureX Global Threat Intelligence module is healthy')
+                    return True
+            logger.error('SecureX Global Threat Intelligence module is not healthy')
+            raise ConnectorError('SecureX Global Threat Intelligence module is not healthy')
         except Exception as e:
-            logger.error(f"Health check error: {str(e)}")
-            raise ConnectorError(f"Health check error: {str(e)}")
+            logger.error('Health check error: {0}'.format(str(e)))
+            raise ConnectorError('Health check error: {0}'.format(str(e)))
 
 
-def get_ip_reputation(config, params):
-    return CiscoTalosThreatIntelligence(config).get_ip_reputation(params)
+def get_ip_reputation(config, params, connector_info):
+    return CiscoTalosThreatIntelligence(config, connector_info).get_ip_reputation(params)
 
 
-def get_domain_reputation(config, params):
-    return CiscoTalosThreatIntelligence(config).get_domain_reputation(params)
+def get_domain_reputation(config, params, connector_info):
+    return CiscoTalosThreatIntelligence(config, connector_info).get_domain_reputation(params)
 
 
-def get_url_reputation(config, params):
-    return CiscoTalosThreatIntelligence(config).get_url_reputation(params)
+def get_url_reputation(config, params, connector_info):
+    return CiscoTalosThreatIntelligence(config, connector_info).get_url_reputation(params)
 
 
-def get_file_hash_reputation(config, params):
-    return CiscoTalosThreatIntelligence(config).get_file_hash_reputation(params)
+def get_file_hash_reputation(config, params, connector_info):
+    return CiscoTalosThreatIntelligence(config, connector_info).get_file_hash_reputation(params)
 
 
-def check_health(config):
-    return CiscoTalosThreatIntelligence(config).check_health()
+def _check_health(config, connector_info):
+    return CiscoTalosThreatIntelligence(config, connector_info).check_health()
 
 
 operations = {
-    "get_ip_reputation": get_ip_reputation,
-    "get_domain_reputation": get_domain_reputation,
-    "get_url_reputation": get_url_reputation,
-    "get_file_hash_reputation": get_file_hash_reputation
+    'get_ip_reputation': get_ip_reputation,
+    'get_domain_reputation': get_domain_reputation,
+    'get_url_reputation': get_url_reputation,
+    'get_file_hash_reputation': get_file_hash_reputation
 }

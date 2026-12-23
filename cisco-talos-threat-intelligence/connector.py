@@ -1,26 +1,50 @@
 """
 Copyright start
 MIT License
-Copyright (c) 2025 Fortinet Inc
+Copyright (c) 2026 Fortinet Inc
 Copyright end
 """
 
-from connectors.core.connector import Connector
-from connectors.core.connector import get_logger, ConnectorError
-from .operations import operations, check_health
+from connectors.core.connector import Connector, get_logger, ConnectorError
+from connectors.core.utils import update_connnector_config
+from .operations import operations, _check_health
 
 logger = get_logger('cisco-talos-threat-intelligence')
+
+CONFIG_SUPPORTS_TOKEN = True
 
 
 class CiscoTalos_ThreatIntelligence(Connector):
     def execute(self, config, operation, params, **kwargs):
         try:
+            connector_info = {"connector_name": self._info_json.get('name'),
+                              "connector_version": self._info_json.get('version')}
             action = operations.get(operation)
             logger.debug('In execute() Operation: {}'.format(operation))
-            return action(config, params)
         except Exception as Err:
             logger.error('Exception occurred: {}'.format(Err))
             raise ConnectorError(Err)
+        return action(config, params, connector_info)
 
     def check_health(self, config):
-        return check_health(config)
+        logger.info('Starting health check')
+        connector_info = {"connector_name": self._info_json.get('name'),
+                          "connector_version": self._info_json.get('version')}
+        _check_health(config, connector_info)
+        logger.info('Completed health check and no errors found')
+
+    def on_update_config(self, old_config, new_config, active):
+        connector_info = {"connector_name": self._info_json.get('name'),
+                          "connector_version": self._info_json.get('version')}
+
+        if CONFIG_SUPPORTS_TOKEN:
+            old_auth_code = old_config.get('code')
+            new_auth_code = new_config.get('code')
+            if old_auth_code != new_auth_code:
+                new_config.pop('access_token', '')
+            else:
+                new_config['access_token'] = old_config.get('access_token')
+                new_config['refresh_token'] = old_config.get('refresh_token ')
+                new_config['expires_in'] = old_config.get('expires_in')
+        update_connnector_config(connector_info['connector_name'], connector_info['connector_version'], new_config,
+                                 new_config['config_id'])
